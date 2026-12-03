@@ -70,7 +70,7 @@ impl std::fmt::Display for JobVerificationResponse {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RemoteStatusResponse {
-    pub signer: String,
+    pub signer: Option<String>,
     pub is_verified: bool,
     pub on_chain_hash: String,
     pub executable_hash: String,
@@ -81,7 +81,11 @@ pub struct RemoteStatusResponse {
 
 impl std::fmt::Display for RemoteStatusResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "Verification Status for Signer: {}", self.signer)?;
+        writeln!(
+            f,
+            "Verification Status for Signer: {}",
+            self.signer.as_deref().unwrap_or("none")
+        )?;
         writeln!(
             f,
             "Verified: {}",
@@ -111,5 +115,17 @@ impl std::fmt::Display for RemoteStatusResponseWrapper {
             write!(f, "{response}")?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_all_accepts_builds_without_a_signer() {
+        let body = r#"[{"signer":null,"is_verified":true,"on_chain_hash":"a","executable_hash":"a","repo_url":"https://github.com/x/y","commit":"","last_verified_at":"2024-11-20T00:00:00"}]"#;
+        let status: RemoteStatusResponseWrapper = serde_json::from_str(body).unwrap();
+        assert!(status.to_string().contains("Signer: none"));
     }
 }
