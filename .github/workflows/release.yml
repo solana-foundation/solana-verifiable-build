@@ -116,7 +116,7 @@ jobs:
 
       - name: Install cargo-edit
         if: steps.cache-cargo-edit.outputs.cache-hit != 'true'
-        run: cargo install cargo-edit --locked
+        run: cargo install cargo-edit --version 0.13.13 --locked
 
       - name: Verify version is not already published
         if: ${{ steps.validate.outputs.skip_publish_check != 'true' }}
