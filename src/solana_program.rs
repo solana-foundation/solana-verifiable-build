@@ -279,7 +279,7 @@ pub fn resolve_rpc_url(
     config_path: Option<String>,
 ) -> anyhow::Result<RpcClient> {
     let connection = match url.as_deref() {
-        Some("m") | Some("mainnet") | Some("main") => {
+        Some("m") | Some("mainnet") | Some("main") | Some("mainnet-beta") => {
             RpcClient::new("https://api.mainnet-beta.solana.com")
         }
         Some("d") | Some("devnet") | Some("dev") => RpcClient::new("https://api.devnet.solana.com"),
