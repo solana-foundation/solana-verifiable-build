@@ -1,4 +1,4 @@
-name: Open API Dockerfile bump PR
+name: Open API solana-verify bump PR
 
 on:
   release:
@@ -6,12 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Version to use in the API Dockerfile (example: v0.4.15)'
+        description: 'Version to set in install-verify.sh (example: v0.4.15)'
         required: true
         type: string
 
 jobs:
-  bump-api-dockerfile:
+  bump-api-solana-verify:
     if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
     runs-on: ubuntu-latest
     environment: release-automation
@@ -58,21 +58,21 @@ jobs:
           token: ${{ steps.doppler.outputs.SOLANA_VERIFIED_PROGRAMS_API_PAT }}
           ref: master
 
-      - name: Update version in Dockerfile
+      - name: Update version in install-verify.sh
         env:
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
           set -euo pipefail
 
-          if ! grep -q 'solana-foundation/solana-verifiable-build --tag v[0-9]' Dockerfile; then
-            echo "::error::Expected solana-verifiable-build install line not found in Dockerfile"
+          if ! grep -qE '^SOLANA_VERIFY=v[0-9]+\.[0-9]+\.[0-9]+$' install-verify.sh; then
+            echo "::error::Expected SOLANA_VERIFY=vX.Y.Z line not found in install-verify.sh"
             exit 1
           fi
 
-          sed -i.bak -E "s|(solana-foundation/solana-verifiable-build --tag )v[0-9]+\.[0-9]+\.[0-9]+|\1${TAG}|" Dockerfile
-          rm -f Dockerfile.bak
+          sed -i.bak -E "s|^SOLANA_VERIFY=v[0-9]+\.[0-9]+\.[0-9]+$|SOLANA_VERIFY=${TAG}|" install-verify.sh
+          rm -f install-verify.sh.bak
 
-          git diff -- Dockerfile || true
+          git diff -- install-verify.sh || true
 
       - name: Create pull request in API repo
         uses: peter-evans/create-pull-request@v8
@@ -81,7 +81,7 @@ jobs:
           commit-message: 'Update solana-verify to ${{ steps.meta.outputs.tag }}'
           title: 'Update solana-verify to ${{ steps.meta.outputs.tag }}'
           body: |
-            This PR updates the solana-verify version in `Dockerfile` to **${{ steps.meta.outputs.tag }}**.
+            This PR updates the solana-verify version in `install-verify.sh` to **${{ steps.meta.outputs.tag }}**.
 
             Triggered from a release in [${{ github.repository }}](https://github.com/${{ github.repository }}).
 
