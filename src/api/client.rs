@@ -17,6 +17,8 @@ use crate::solana_program::get_program_pda;
 use crate::SIGNAL_RECEIVED;
 use crate::{get_genesis_hash, DEVNET_GENESIS_HASH, MAINNET_GENESIS_HASH};
 
+const USER_AGENT: &str = concat!("solana-verify/", env!("CARGO_PKG_VERSION"));
+
 /// Remote verification server for mainnet programs.
 pub const MAINNET_REMOTE_SERVER_URL: &str = "https://verify.osec.io";
 /// Remote verification server for devnet programs.
@@ -131,6 +133,7 @@ pub async fn send_job_with_uploader_to_remote(
     get_program_pda(connection, program_id, Some(uploader.to_string()), None).await?;
 
     let client = Client::builder()
+        .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(18000))
         .build()?;
 
@@ -297,6 +300,7 @@ async fn check_job_status(
 
 pub async fn get_remote_status(remote_url: &str, program_id: Address) -> anyhow::Result<()> {
     let client = Client::builder()
+        .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(18000))
         .build()?;
 
@@ -312,6 +316,7 @@ pub async fn get_remote_status(remote_url: &str, program_id: Address) -> anyhow:
 
 pub async fn get_remote_job(remote_url: &str, job_id: &str) -> anyhow::Result<()> {
     let client = Client::builder()
+        .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(18000))
         .build()?;
 
