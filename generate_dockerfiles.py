@@ -48,6 +48,10 @@ AGAVE_CARGO_INSTALL_MAP = {
         "cargo_build_sbf_version": "4.3.0",
         "platform_tools_args": "--tools-version v1.57",
     },
+    (4, 4): {
+        "cargo_build_sbf_version": "4.4.0",
+        "platform_tools_args": "--tools-version v1.57",
+    },
 }
 
 missing_cargo_install_trains = set()
