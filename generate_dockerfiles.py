@@ -34,22 +34,18 @@ PLATFORM_TOOLS_ARGS_PLACEHOLDER = "$PLATFORM_TOOLS_ARGS"
 CARGO_INSTALL_NOTE_PLACEHOLDER = "$CARGO_INSTALL_NOTE"
 
 # Agave trains that install cargo-build-sbf from crates.io (not the full CLI).
-# One map entry per minor line. Prefer Agave's scripts/cargo-build-sbf-version.sh pin
-# for that train (latest non-empty cargoBuildSbfVersion), and match platform-tools to
-# that crate's DEFAULT_PLATFORM_TOOLS_VERSION.
+# One map entry per minor line, bump cargo_build_sbf_version when the train moves to a new crate.
 AGAVE_CARGO_INSTALL_MAP = {
     (4, 1): {
         "cargo_build_sbf_version": "4.1.0",
         "platform_tools_args": "--tools-version v1.54",
     },
     (4, 2): {
-        # Agave v4.2.1/v4.2.2 pin 4.1.0 (v4.2.0 leaves it empty).
-        "cargo_build_sbf_version": "4.1.0",
-        "platform_tools_args": "--tools-version v1.54",
+        "cargo_build_sbf_version": "4.2.0",
+        "platform_tools_args": "--tools-version v1.56",
     },
     (4, 3): {
-        # Agave v4.3.2 pins 4.4.0 (v4.3.0 leaves it empty).
-        "cargo_build_sbf_version": "4.4.0",
+        "cargo_build_sbf_version": "4.3.0",
         "platform_tools_args": "--tools-version v1.57",
     },
     (4, 4): {
