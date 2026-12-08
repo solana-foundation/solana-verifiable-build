@@ -45,12 +45,24 @@ AGAVE_CARGO_INSTALL_MAP = {
         "platform_tools_args": "--tools-version v1.56",
     },
     (4, 3): {
+        # Keep 4.3.0 for already-released v4.3.0, v4.3.2 uses the override below.
         "cargo_build_sbf_version": "4.3.0",
         "platform_tools_args": "--tools-version v1.57",
     },
     (4, 4): {
         # Agave v4.4.0/v4.4.1/v4.4.2 pin 4.5.0.
         "cargo_build_sbf_version": "4.5.0",
+        "platform_tools_args": "--tools-version v1.57",
+    },
+}
+
+# Per-release overrides. Needed when Agave's
+# cargoBuildSbfVersion differs within a minor line and --update_existing
+# must not rewrite a corrected Dockerfile back to the train default.
+AGAVE_CARGO_INSTALL_OVERRIDES = {
+    # Agave v4.3.2 scripts/cargo-build-sbf-version.sh pins 4.4.0.
+    "v4.3.2": {
+        "cargo_build_sbf_version": "4.4.0",
         "platform_tools_args": "--tools-version v1.57",
     },
 }
@@ -208,8 +220,10 @@ def get_release_info(version_tag):
             "install_url": f"https://release.anza.xyz/{version_tag}/install",
         }
         train = (major, minor)
-        if train in AGAVE_CARGO_INSTALL_MAP:
+        cfg = AGAVE_CARGO_INSTALL_OVERRIDES.get(version_tag)
+        if cfg is None and train in AGAVE_CARGO_INSTALL_MAP:
             cfg = AGAVE_CARGO_INSTALL_MAP[train]
+        if cfg is not None:
             agave_info["base_dockerfile_text"] = base_dockerfile_agave_cargo_install
             agave_info["cargo_build_sbf_version"] = cfg["cargo_build_sbf_version"]
             agave_info["platform_tools_args"] = cfg.get("platform_tools_args", "")
