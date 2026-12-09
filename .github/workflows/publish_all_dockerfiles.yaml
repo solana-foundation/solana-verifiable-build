@@ -97,3 +97,13 @@ jobs:
           subject-name: index.docker.io/solanafoundation/solana-verifiable-build
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  update_whitelist:
+    name: Update image whitelist
+    # Refresh automatically only after all publishes and attestations succeed.
+    # For partial failures, rerun failed jobs or dispatch the whitelist workflow manually.
+    needs: push_to_registries
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/update_whitelist.yaml
