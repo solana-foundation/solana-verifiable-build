@@ -296,10 +296,10 @@ lazy_static! {
         m.insert((4, 2, 1), "sha256:797c1c7882e5ee53339fbeae6e7b411f791d09647b01817b38b13ef1bb8231ff");
         m.insert((4, 2, 2), "sha256:16053d845922e798ab1852d3fe222faf5a23eeb1db3a13d30b70d6b6e82184ae");
         m.insert((4, 3, 0), "sha256:12fd4c0a0790f0fc41ef74b0cdb6bccc167ba6137eb1adb749bac649481c86bd");
-        m.insert((4, 3, 2), "sha256:7a883dbbf864dc1e2cc30609e3949dc017461aee277fffd8b77869ab46d49634");
-        m.insert((4, 4, 0), "sha256:39aa85b8eb109aeeb830d1749aba58e67ac582eef0740a15e10426b2b6786a23");
-        m.insert((4, 4, 1), "sha256:b0a8ade29c5564c7c65d57a4aea859d9c515fad08ba4f74ec44cf90203e12004");
-        m.insert((4, 4, 2), "sha256:eee19d9c5ae42a57fff35e66c18508f67a2e61920a26e32412f5f703d5799683");
+        m.insert((4, 3, 2), "sha256:c4af3f46594d74759cf6bb0cc0565ec46a1b6abd66272a5bc969601947df4a3a");
+        m.insert((4, 4, 0), "sha256:80ad2dfd7746cc1d89c1def8ee65030daedab59ce7504111c1dffd4d3db8caaa");
+        m.insert((4, 4, 1), "sha256:150ce5cdfdd41cf217b8061552a206a689047ca2e800bc46fc82fb3a9ea871f5");
+        m.insert((4, 4, 2), "sha256:06efdbb110abe38f76b89e0a41ed0605884f854396ae8fafce5ec85cd7603996");
         m
     };
 }
