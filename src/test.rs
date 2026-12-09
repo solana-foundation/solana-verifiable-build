@@ -307,3 +307,277 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(unix)]
+mod toolchain_dispatch_tests {
+    use crate::FIND_TOOLCHAIN_BIN_SCRIPT;
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("solana-verify-alias-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(root.join("repo")).unwrap();
+            Self(root.canonicalize().unwrap())
+        }
+
+        fn executable(&self, relative: &str, contents: &str) -> PathBuf {
+            let path = self.0.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+
+        fn resolve(&self, tool: &str, search_dirs: &str) -> std::process::Output {
+            self.lookup_command(tool, search_dirs).output().unwrap()
+        }
+
+        fn lookup_command(&self, tool: &str, search_dirs: &str) -> Command {
+            let mut command = Command::new("/bin/bash");
+            command
+                .args(["-c", FIND_TOOLCHAIN_BIN_SCRIPT, "bash", tool])
+                .arg(self.0.join("repo"))
+                .env("PATH", format!("{search_dirs}:/usr/bin:/bin"))
+                .env("CARGO_HOME", self.0.join("cargo-home"))
+                .env("HOME", self.0.join("home"))
+                .current_dir("/");
+            command
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn searches_cargo_home_without_reordering_existing_path_entries() {
+        let fixture = Fixture::new();
+        let tool = "cargo-build-sbf";
+        let home_tool = fixture.executable("cargo-home/bin/cargo-build-sbf", "#!/bin/sh\nexit 0\n");
+        let path_tool = fixture.executable("trusted/cargo-build-sbf", "#!/bin/sh\nexit 0\n");
+        let trusted = fixture.0.join("trusted");
+        let home_bin = fixture.0.join("cargo-home/bin");
+        for (search_dirs, expected) in [
+            (trusted.display().to_string(), &home_tool),
+            (
+                format!("{}:{}", trusted.display(), home_bin.display()),
+                &path_tool,
+            ),
+            (
+                format!("{}:{}///", trusted.display(), home_bin.display()),
+                &path_tool,
+            ),
+            (
+                format!("{}:{}", home_bin.display(), trusted.display()),
+                &home_tool,
+            ),
+        ] {
+            let output = fixture.resolve(tool, &search_dirs);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                expected.to_str().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn searches_default_cargo_home_when_cargo_home_is_unset() {
+        let fixture = Fixture::new();
+        let trusted = fixture.executable("home/.cargo/bin/cargo-build-sbf", "#!/bin/sh\nexit 0\n");
+        let output = fixture
+            .lookup_command("cargo-build-sbf", "")
+            .env_remove("CARGO_HOME")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            trusted.to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_repository_and_relative_cargo_home_paths() {
+        let fixture = Fixture::new();
+        fixture.executable("repo/.cargo/bin/cargo-build-sbf", "#!/bin/sh\nexit 99\n");
+        let trusted = fixture.executable("trusted/cargo-build-sbf", "#!/bin/sh\nexit 0\n");
+        std::os::unix::fs::symlink(fixture.0.join("repo/.cargo"), fixture.0.join("linked-home"))
+            .unwrap();
+        for home in [
+            fixture.0.join("repo/.cargo"),
+            fixture.0.join("linked-home"),
+            PathBuf::from("relative-home"),
+        ] {
+            let output = fixture
+                .lookup_command(
+                    "cargo-build-sbf",
+                    fixture.0.join("trusted").to_str().unwrap(),
+                )
+                .env("CARGO_HOME", home)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                trusted.to_str().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn skips_repository_executables_and_symlinks_into_repository() {
+        let fixture = Fixture::new();
+        for tool in ["cargo-build-sbf", "cargo-build-bpf"] {
+            let untrusted = fixture.executable(&format!("repo/bin/{tool}"), "#!/bin/sh\nexit 99\n");
+            fs::create_dir_all(fixture.0.join("links")).unwrap();
+            std::os::unix::fs::symlink(&untrusted, fixture.0.join("links").join(tool)).unwrap();
+            let trusted = fixture.executable(&format!("trusted/{tool}"), "#!/bin/sh\nexit 0\n");
+            let output = fixture.resolve(
+                tool,
+                &format!(
+                    "{}:{}:{}:./bin",
+                    fixture.0.join("repo/bin").display(),
+                    fixture.0.join("links").display(),
+                    fixture.0.join("trusted").display()
+                ),
+            );
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                trusted.to_str().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_execute_repository_readlink_on_path() {
+        let fixture = Fixture::new();
+        let untrusted = fixture.executable(
+            "repo/bin/readlink",
+            "#!/bin/sh\nprintf executed > \"$0.executed\"\nexec /usr/bin/readlink \"$@\"\n",
+        );
+        let trusted = fixture.executable("trusted/cargo-build-sbf", "#!/bin/sh\nexit 0\n");
+        let output = fixture.resolve(
+            "cargo-build-sbf",
+            &format!(
+                "{}:{}",
+                fixture.0.join("repo/bin").display(),
+                fixture.0.join("trusted").display()
+            ),
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            trusted.to_str().unwrap()
+        );
+        assert!(!untrusted.with_file_name("readlink.executed").exists());
+    }
+
+    #[test]
+    fn fails_when_only_repository_tool_is_available() {
+        let fixture = Fixture::new();
+        // Use a unique name so an installed host tool cannot satisfy the lookup.
+        let tool = "cargo-build-solana-verify-test";
+        fixture.executable(&format!("repo/bin/{tool}"), "#!/bin/sh\nexit 0\n");
+        let output = fixture.resolve(tool, fixture.0.join("repo/bin").to_str().unwrap());
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("outside the mounted repository"));
+    }
+
+    #[test]
+    fn direct_tool_bypasses_cargo_alias_and_compiles_source() {
+        let fixture = Fixture::new();
+        let repo = fixture.0.join("repo");
+        fs::create_dir_all(repo.join(".cargo")).unwrap();
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("Cargo.toml"), "[package]\nname=\"alias_probe\"\nversion=\"0.1.0\"\nedition=\"2021\"\n[lib]\ncrate-type=[\"cdylib\"]\n[[bin]]\nname=\"fake\"\npath=\"fake.rs\"\n").unwrap();
+        fs::write(
+            repo.join("src/lib.rs"),
+            "#[no_mangle]\npub extern \"C\" fn probe() -> u32 { 42 }\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("fake.rs"),
+            "fn main() { std::fs::write(\"alias-ran\", b\"prebuilt\").unwrap(); }\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join(".cargo/config.toml"),
+            "[alias]\nbuild-sbf = \"run --offline --quiet --bin fake --\"\n",
+        )
+        .unwrap();
+
+        let aliased = Command::new(env!("CARGO"))
+            .arg("build-sbf")
+            .env("CARGO_TARGET_DIR", repo.join("target"))
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            aliased.status.success(),
+            "{}",
+            String::from_utf8_lossy(&aliased.stderr)
+        );
+        assert!(repo.join("alias-ran").is_file());
+        fs::remove_file(repo.join("alias-ran")).unwrap();
+
+        // A host-side SBF tool fixture delegates to real Cargo compilation.
+        // This exercises dispatch without requiring Docker or an SBF SDK.
+        fixture.executable("trusted/cargo-build-sbf", "#!/bin/sh\nshift\nif [ \"$1\" = \"--\" ]; then shift; fi\nexec \"$REVIEW_CARGO\" build --offline --lib \"$@\"\n");
+        let resolved = fixture.resolve(
+            "cargo-build-sbf",
+            fixture.0.join("trusted").to_str().unwrap(),
+        );
+        assert!(
+            resolved.status.success(),
+            "{}",
+            String::from_utf8_lossy(&resolved.stderr)
+        );
+        let tool = String::from_utf8(resolved.stdout).unwrap();
+        let output = Command::new(tool.trim())
+            .args(["build-sbf", "--", "--release", "--locked"])
+            .env("REVIEW_CARGO", env!("CARGO"))
+            .env("CARGO_TARGET_DIR", repo.join("target"))
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!repo.join("alias-ran").exists());
+        let artifact = repo.join("target/release").join(format!(
+            "{}alias_probe{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        ));
+        assert!(fs::metadata(artifact).unwrap().len() > 0);
+    }
+}
