@@ -19,8 +19,12 @@ jobs:
         with:
           fetch-depth: 0
       - id: set-matrix
+        env:
+          COMMIT_HASH: ${{ github.event.inputs.commit_hash }}
         run: |
-          CHANGED_FILES=$(git diff --name-only --diff-filter=d ${{ github.event.inputs.commit_hash }} ${{ github.sha }} | grep '^docker/v.*\.Dockerfile$' || true)
+          BASE_COMMIT=$(git rev-parse --verify --end-of-options "${COMMIT_HASH}^{commit}")
+          CHANGED_FILES=$(git diff --name-only --diff-filter=d "$BASE_COMMIT" "$GITHUB_SHA" --)
+          CHANGED_FILES=$(printf '%s\n' "$CHANGED_FILES" | grep '^docker/v.*\.Dockerfile$' || true)
           echo "CHANGED_FILE=$CHANGED_FILES"
           if [ -n "$CHANGED_FILES" ]; then
             echo "$(echo "$CHANGED_FILES" | jq -R -s 'split("\n") | map(select(length > 0)) | map(.[8:-11])' | tr -d '[:space:]')"

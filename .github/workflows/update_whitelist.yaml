@@ -14,6 +14,7 @@ jobs:
     # All callers update the same PR branch; serialize generation and PR updates.
     concurrency:
       group: update-image-whitelist
+      queue: max
       cancel-in-progress: false
     steps:
       - name: Checkout repository
