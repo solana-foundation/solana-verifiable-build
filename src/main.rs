@@ -31,6 +31,7 @@ use std::{
 };
 use uuid::Uuid;
 pub mod api;
+pub mod cargo_config;
 #[rustfmt::skip]
 pub mod image_config;
 pub mod solana_program;
@@ -957,8 +958,15 @@ pub fn build(
         return Err(anyhow!("Missing Cargo.lock file at '{lockfile}'"));
     }
 
-    // Check if --offline flag is present in cargo_args
-    if cargo_args.contains(&"--offline".to_string()) {
+    let offline = cargo_args.contains(&"--offline".to_string());
+    // setup_offline_build overwrites this file with its own vendored source config.
+    let generated_config = offline.then(|| Path::new(&workspace_path).join(".cargo/config.toml"));
+    cargo_config::check_repository_cargo_config(
+        Path::new(&mount_path),
+        generated_config.as_slice(),
+    )?;
+
+    if offline {
         setup_offline_build(&workspace_path)?;
     }
 
@@ -1114,6 +1122,10 @@ pub fn build(
                 "exec",
                 "-e",
                 &format!("RUSTUP_TOOLCHAIN={active_toolchain}"),
+                "-e",
+                "RUSTC_WRAPPER=",
+                "-e",
+                "RUSTC_WORKSPACE_WRAPPER=",
                 "-w",
                 &build_path,
                 &container_id,
@@ -1154,10 +1166,15 @@ pub fn build(
     let mut cmd = std::process::Command::new("docker");
     // Set RUSTUP_TOOLCHAIN to the active toolchain in the container
     // so that the build is performed with the correct toolchain
+    // Empty values override any wrapper set in Cargo config.
     cmd.args([
         "exec",
         "-e",
         &format!("RUSTUP_TOOLCHAIN={active_toolchain}"),
+        "-e",
+        "RUSTC_WRAPPER=",
+        "-e",
+        "RUSTC_WORKSPACE_WRAPPER=",
         "-w",
         &build_path,
         &container_id,
