@@ -336,9 +336,18 @@ mod toolchain_dispatch_tests {
         }
 
         fn lookup_command(&self, tool: &str, search_dirs: &str) -> Command {
+            self.lookup_command_with_script(tool, search_dirs, FIND_TOOLCHAIN_BIN_SCRIPT)
+        }
+
+        fn lookup_command_with_script(
+            &self,
+            tool: &str,
+            search_dirs: &str,
+            script: &str,
+        ) -> Command {
             let mut command = Command::new("/bin/bash");
             command
-                .args(["-c", FIND_TOOLCHAIN_BIN_SCRIPT, "bash", tool])
+                .args(["-c", script, "bash", tool])
                 .arg(self.0.join("repo"))
                 .env("PATH", format!("{search_dirs}:/usr/bin:/bin"))
                 .env("CARGO_HOME", self.0.join("cargo-home"))
@@ -351,6 +360,58 @@ mod toolchain_dispatch_tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn supports_both_system_readlink_locations_without_using_path() {
+        let fixture = Fixture::new();
+        let trusted = fixture.executable("trusted/cargo-build-sbf", "#!/bin/sh\nexit 0\n");
+        let malicious = fixture.executable(
+            "repo/bin/readlink",
+            "#!/bin/sh\nprintf executed > \"$0.executed\"\nexit 99\n",
+        );
+        let primary = fixture.0.join("system/usr/bin/readlink");
+        let fallback = fixture.0.join("system/bin/readlink");
+        // Simulate modern and legacy image layouts without changing the host.
+        let script = FIND_TOOLCHAIN_BIN_SCRIPT
+            .replace("/usr/bin/readlink", primary.to_str().unwrap())
+            .replace(
+                "readlink_bin=/bin/readlink",
+                &format!("readlink_bin={}", fallback.display()),
+            );
+        let search_dirs = format!(
+            "{}:{}",
+            fixture.0.join("repo/bin").display(),
+            fixture.0.join("trusted").display()
+        );
+        let shim = "#!/bin/sh\nexec /usr/bin/readlink \"$@\"\n";
+        fixture.executable("system/usr/bin/readlink", shim);
+        fixture.executable("system/bin/readlink", shim);
+        for removed in [None, Some(&primary), Some(&fallback)] {
+            if let Some(path) = removed {
+                fs::remove_file(path).unwrap();
+            }
+            let output = fixture
+                .lookup_command_with_script("cargo-build-sbf", &search_dirs, &script)
+                .output()
+                .unwrap();
+            if removed == Some(&fallback) {
+                assert!(!output.status.success());
+                assert!(String::from_utf8_lossy(&output.stderr)
+                    .contains("Could not find trusted readlink"));
+            } else {
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert_eq!(
+                    String::from_utf8(output.stdout).unwrap().trim(),
+                    trusted.to_str().unwrap()
+                );
+            }
+            assert!(!malicious.with_file_name("readlink.executed").exists());
         }
     }
 

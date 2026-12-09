@@ -1701,6 +1701,13 @@ pub fn parse_output(output: Output) -> anyhow::Result<String> {
 const FIND_TOOLCHAIN_BIN_SCRIPT: &str = r#"
 tool="$1"
 mount="${2%/}"
+# Older images install coreutils in /bin rather than /usr/bin. Never use PATH.
+readlink_bin=/usr/bin/readlink
+if [ ! -x "$readlink_bin" ]; then readlink_bin=/bin/readlink; fi
+if [ ! -x "$readlink_bin" ]; then
+  echo "Could not find trusted readlink in /usr/bin or /bin" >&2
+  exit 1
+fi
 search_path="$PATH"
 cargo_home="${CARGO_HOME:-${HOME:+$HOME/.cargo}}"
 case "$cargo_home" in
@@ -1719,7 +1726,7 @@ while IFS= read -r -d : dir; do
   case "$dir" in /*) ;; *) continue ;; esac
   candidate="$dir/$tool"
   [ -f "$candidate" ] && [ -x "$candidate" ] || continue
-  resolved="$(/usr/bin/readlink -f -- "$candidate")" || exit 1
+  resolved="$("$readlink_bin" -f -- "$candidate")" || exit 1
   case "$resolved" in
     "$mount"|"$mount"/*) continue ;;
   esac
