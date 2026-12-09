@@ -24,7 +24,6 @@ borsh = { version = "1.2.1", features = ["derive"] }
 bs58 = "0.5.1"
 cargo-lock = "11.0.1" # missing in workspace
 cargo_toml = "0.22" # missing in workspace
-toml = "0.9.12"
 clap = "2.33.1" # version of v1.18 does not support derive
 crossbeam-channel = "0.5.11"
 hex = "0.4.3"
@@ -52,6 +51,7 @@ solana-system-interface = "3.2"
 solana-transaction = { version = "=3.1.0", features = ["bincode"] }
 solana-transaction-status-client-types = "=3.1.9"
 tokio = { version = "1.52.3", features = ["full"] }
+toml = "0.9.12"
 
 [dependencies.uuid]
 version = "1.23.1"

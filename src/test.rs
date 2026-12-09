@@ -225,11 +225,8 @@ mod tests {
                 "build",
                 "--cargo-build-sbf-args=--tools-version v1.47",
                 "./examples/hello_world_pinocchio",
-                "--",
-                "--target-dir",
-                "target/v1.47",
             ],
-            "./examples/hello_world_pinocchio/target/v1.47/deploy/hello_world.so",
+            "./examples/hello_world_pinocchio/target/deploy/hello_world.so",
             EXPECTED_HASH_1_47,
         )?;
 
@@ -240,11 +237,8 @@ mod tests {
                 "build",
                 "--cargo-build-sbf-args=--tools-version v1.54",
                 "./examples/hello_world_pinocchio",
-                "--",
-                "--target-dir",
-                "target/v1.54",
             ],
-            "./examples/hello_world_pinocchio/target/v1.54/deploy/hello_world.so",
+            "./examples/hello_world_pinocchio/target/deploy/hello_world.so",
             EXPECTED_HASH_1_54,
         )
     }

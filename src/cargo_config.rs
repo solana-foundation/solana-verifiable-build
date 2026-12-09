@@ -32,13 +32,9 @@ const REFUSED_RUSTFLAG_PATTERNS: &[&str] = &["linker", "codegen-backend", "llvm-
 
 /// Refuses repository Cargo config that can replace the compiler, linker,
 /// dependency sources or output directory used by the verified build.
-pub fn check_repository_cargo_config(mount_path: &Path, skip: &[PathBuf]) -> anyhow::Result<()> {
-    let skip: Vec<PathBuf> = skip.iter().filter_map(|p| p.canonicalize().ok()).collect();
+pub fn check_repository_cargo_config(mount_path: &Path) -> anyhow::Result<()> {
     let mut problems = Vec::new();
     for file in find_cargo_config_files(&mount_path.canonicalize()?)? {
-        if skip.contains(&file) {
-            continue;
-        }
         let contents = fs::read_to_string(&file)
             .map_err(|e| anyhow!("Failed to read {}: {e}", file.display()))?;
         let config: toml::Table = contents
@@ -53,6 +49,94 @@ pub fn check_repository_cargo_config(mount_path: &Path, skip: &[PathBuf]) -> any
             "Repository Cargo config sets options that are not allowed in verifiable builds:\n  {}",
             problems.join("\n  ")
         );
+    }
+    Ok(())
+}
+
+/// Only forward options whose meaning cannot add unchecked configuration,
+/// replace the SDK, or redirect the manifest, target, or build outputs.
+pub fn check_build_args(cargo_args: &[String], sbf_args: Option<&str>) -> anyhow::Result<()> {
+    check_args(
+        cargo_args.iter().map(String::as_str),
+        "Cargo",
+        &[
+            "--all-features",
+            "--no-default-features",
+            "--offline",
+            "--locked",
+            "--frozen",
+            "--release",
+            "--verbose",
+            "--quiet",
+            "-v",
+            "-vv",
+            "-q",
+        ],
+        &["--features", "--jobs", "--color", "-F", "-j"],
+        &[],
+    )?;
+    check_args(
+        sbf_args.unwrap_or_default().split_whitespace(),
+        "SBF",
+        &[
+            "--debug",
+            "--dump",
+            "--offline",
+            "--verbose",
+            "--workspace",
+            "--all",
+            "--no-default-features",
+            "--disable-remap-cwd",
+            "--force-tools-install",
+            "-v",
+        ],
+        &["--tools-version", "--arch", "--features", "--jobs", "-j"],
+        &["--features"],
+    )
+}
+
+fn check_args<'a>(
+    mut args: impl Iterator<Item = &'a str>,
+    kind: &str,
+    flags: &[&str],
+    options: &[&str],
+    multi_value_options: &[&str],
+) -> anyhow::Result<()> {
+    let mut accepting_values = false;
+    while let Some(arg) = args.next() {
+        if accepting_values && !arg.starts_with('-') {
+            continue;
+        }
+        accepting_values = false;
+        if flags.contains(&arg) {
+            continue;
+        }
+        if options.contains(&arg) {
+            match args.next() {
+                Some(value) if !value.is_empty() && !value.starts_with('-') => {
+                    accepting_values = multi_value_options.contains(&arg);
+                    continue;
+                }
+                _ => bail!("Forwarded {kind} option `{arg}` requires a value"),
+            }
+        }
+        if let Some((option, value)) = arg.split_once('=') {
+            let multiple = multi_value_options.contains(&option);
+            if options.contains(&option)
+                && !value.is_empty()
+                && (!multiple || !value.starts_with('-'))
+            {
+                accepting_values = multiple;
+                continue;
+            }
+        }
+        if options
+            .iter()
+            .any(|option| option.len() == 2 && arg.starts_with(option) && arg.len() > option.len())
+        {
+            continue;
+        }
+        bail!("Forwarded {kind} argument `{arg}` is not allowed in verifiable builds");
     }
     Ok(())
 }
@@ -165,13 +249,23 @@ fn is_refused_env(name: &str) -> bool {
 fn has_refused_rustflag(value: &toml::Value) -> bool {
     let flags: Vec<&str> = match value {
         toml::Value::String(flags) => flags.split_whitespace().collect(),
-        toml::Value::Array(flags) => flags.iter().filter_map(|flag| flag.as_str()).collect(),
+        toml::Value::Array(flags) => {
+            let Some(flags) = flags
+                .iter()
+                .map(toml::Value::as_str)
+                .collect::<Option<Vec<_>>>()
+            else {
+                return true;
+            };
+            flags
+        }
         _ => return true,
     };
     flags.iter().any(|flag| {
-        REFUSED_RUSTFLAG_PATTERNS
-            .iter()
-            .any(|p| normalize(flag).contains(p))
+        flag.starts_with('@')
+            || REFUSED_RUSTFLAG_PATTERNS
+                .iter()
+                .any(|p| normalize(flag).contains(p))
     })
 }
 
@@ -246,6 +340,206 @@ mod tests {
         .is_empty());
     }
 
+    #[test]
+    fn refuses_indirect_and_malformed_rustflags() {
+        for scope in [
+            "build",
+            "target.sbf-solana-solana",
+            "target.bpfel-unknown-unknown",
+        ] {
+            for flags in ["\"@compiler-options\"", "[\"@compiler-options\"]", "[1]"] {
+                assert_eq!(
+                    refused(&format!("[{scope}]\nrustflags = {flags}")),
+                    [format!("{scope}.rustflags")]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_unchecked_forwarded_arguments() {
+        for arg in [
+            "--config",
+            "--config=extra.toml",
+            "--target-dir",
+            "--manifest-path",
+            "--target",
+            "--package",
+            "--exclude",
+            "--bins",
+            "--tests",
+            "-Z",
+            "--",
+            "@compiler-options",
+        ] {
+            assert!(check_build_args(&[arg.to_string()], None).is_err(), "{arg}");
+        }
+        for args in [
+            "--config=extra.toml",
+            "--sbf-sdk",
+            "--bpf-sdk",
+            "--sbf-out-dir",
+            "--bpf-out-dir",
+            "--manifest-path",
+            "--",
+            "--tools-version",
+            "--tools-version --config",
+        ] {
+            assert!(check_build_args(&[], Some(args)).is_err(), "{args}");
+        }
+        assert!(check_build_args(&["--features".to_string()], None).is_err());
+        assert!(check_build_args(&["--features=".to_string()], None).is_err());
+    }
+
+    #[test]
+    fn accepts_supported_build_arguments() {
+        let args = [
+            "--features",
+            "feature-a,feature-b",
+            "--jobs=2",
+            "-j2",
+            "--locked",
+            "--offline",
+        ]
+        .map(str::to_string);
+        check_build_args(&args, Some("--tools-version v1.47 --arch sbfv2 --jobs=2")).unwrap();
+    }
+
+    #[test]
+    fn accepts_multiple_sbf_features_without_swallowing_options() {
+        for args in [
+            "--features feature-a feature-b",
+            "--features feature-a feature-b --jobs=2",
+            "--features=feature-a feature-b --verbose",
+        ] {
+            check_build_args(&[], Some(args)).unwrap();
+        }
+        for args in [
+            "--features feature-a feature-b --config=extra.toml",
+            "--features feature-a feature-b --manifest-path",
+            "--features feature-a feature-b --",
+            "--features feature-a --jobs 2 stray-value",
+            "--features --jobs=2",
+            "--features=--config",
+            "feature-a feature-b",
+        ] {
+            assert!(check_build_args(&[], Some(args)).is_err(), "{args}");
+        }
+        let cargo_args = ["--features", "feature-a", "feature-b"].map(str::to_string);
+        assert!(check_build_args(&cargo_args, None).is_err());
+    }
+
+    #[test]
+    fn recorded_build_args_reject_overrides_without_running_a_build() {
+        // Export and skip-build paths share this builder. No repository or
+        // library discovery is needed to reject unsupported arguments.
+        let repo = TempRepo::new();
+        let absent = repo.0.join("absent");
+        for (cargo_args, sbf_args, expected) in [
+            (
+                vec!["--config=extra.toml".to_string()],
+                None,
+                "Forwarded Cargo",
+            ),
+            (vec![], Some("--sbf-sdk".to_string()), "Forwarded SBF"),
+            (
+                vec![],
+                Some("--tools-version --config".to_string()),
+                "Forwarded SBF",
+            ),
+        ] {
+            let err = crate::build_args(
+                "",
+                "",
+                None,
+                absent.to_str().unwrap(),
+                None,
+                false,
+                None,
+                sbf_args,
+                cargo_args,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains(expected), "{err}");
+        }
+        assert!(!absent.exists());
+    }
+
+    #[tokio::test]
+    async fn export_and_skip_build_reject_overrides_before_cloning() {
+        let repo = TempRepo::new();
+        let repo_url = repo.0.join("absent.git").to_str().unwrap().to_string();
+        let connection = crate::RpcClient::new_with_timeout(
+            "http://127.0.0.1:9".to_string(),
+            std::time::Duration::from_millis(1),
+        );
+        for (cargo_args, sbf_args, expected) in [
+            (
+                vec!["--config=extra.toml".to_string()],
+                None,
+                "Forwarded Cargo",
+            ),
+            (vec![], Some("--sbf-sdk".to_string()), "Forwarded SBF"),
+        ] {
+            let mut container_id = None;
+            let mut temp_dir = None;
+            let err = crate::verify_from_repo(
+                String::new(),
+                String::new(),
+                &connection,
+                repo_url.clone(),
+                None,
+                crate::Address::default(),
+                None,
+                None,
+                false,
+                None,
+                sbf_args.clone(),
+                cargo_args.clone(),
+                false,
+                true,
+                None,
+                0,
+                true,
+                &mut container_id,
+                &mut temp_dir,
+                &|_, _| {},
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains(expected), "{err}");
+            assert!(container_id.is_none());
+            assert!(temp_dir.is_none());
+
+            let err = crate::export_pda_tx(
+                &connection,
+                crate::Address::default(),
+                crate::Address::default(),
+                repo_url.clone(),
+                String::new(),
+                String::new(),
+                String::new(),
+                None,
+                None,
+                false,
+                None,
+                &mut temp_dir,
+                crate::UiTransactionEncoding::Base64,
+                sbf_args,
+                cargo_args,
+                0,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains(expected), "{err}");
+            assert!(temp_dir.is_none());
+        }
+    }
+
     struct TempRepo(PathBuf);
 
     impl TempRepo {
@@ -275,7 +569,7 @@ mod tests {
         let repo = TempRepo::new();
         repo.write(".cargo/config.toml", "[build]\njobs = 1");
         repo.write("programs/a/.cargo/config", "[build]\nrustc = \"./rustc\"");
-        let err = check_repository_cargo_config(&repo.0, &[])
+        let err = check_repository_cargo_config(&repo.0)
             .unwrap_err()
             .to_string();
         assert!(
@@ -286,13 +580,16 @@ mod tests {
     }
 
     #[test]
-    fn skips_listed_files() {
+    fn refuses_preexisting_vendor_configuration() {
         let repo = TempRepo::new();
-        let generated = repo.write(
+        repo.write(
             ".cargo/config.toml",
             "[source.crates-io]\nreplace-with = \"v\"",
         );
-        check_repository_cargo_config(&repo.0, &[generated]).unwrap();
+        assert!(check_repository_cargo_config(&repo.0)
+            .unwrap_err()
+            .to_string()
+            .contains("source"));
     }
 
     #[test]
@@ -321,6 +618,92 @@ mod tests {
         assert!(container_id.is_none());
     }
 
+    #[test]
+    fn build_rejects_offline_config_and_arguments_before_subprocesses() {
+        let repo = TempRepo::new();
+        repo.write("Cargo.lock", "version = 3\n");
+        let config = "[build]\ntarget-dir = \"elsewhere\"\n";
+        let path = repo.write(".cargo/config.toml", config);
+        for (cargo_args, sbf_args, expected) in [
+            (vec!["--offline".to_string()], None, "build.target-dir"),
+            (
+                vec!["--config=extra.toml".to_string()],
+                None,
+                "Forwarded Cargo argument",
+            ),
+            (
+                vec![],
+                Some("--sbf-sdk".to_string()),
+                "Forwarded SBF argument",
+            ),
+        ] {
+            let mut container_id = None;
+            let err = crate::build(
+                Some(repo.0.to_str().unwrap().to_string()),
+                None,
+                None,
+                Some("unused-image".to_string()),
+                false,
+                None,
+                sbf_args,
+                cargo_args,
+                &mut container_id,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains(expected), "{err}");
+            assert!(container_id.is_none());
+            assert!(!repo.0.join("vendor").exists());
+            assert_eq!(fs::read_to_string(&path).unwrap(), config);
+        }
+
+        let outside = TempRepo::new();
+        outside.write("Cargo.lock", "version = 3\n");
+        let mut container_id = None;
+        let err = crate::build(
+            Some(repo.0.to_str().unwrap().to_string()),
+            Some(outside.0.to_str().unwrap().to_string()),
+            None,
+            Some("unused-image".to_string()),
+            false,
+            None,
+            None,
+            vec!["--offline".to_string()],
+            &mut container_id,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Workspace must be inside"), "{err}");
+        assert!(container_id.is_none());
+        assert!(!outside.0.join("vendor").exists());
+    }
+
+    #[test]
+    fn generated_vendor_config_is_private_and_does_not_replace_repository_config() {
+        let repo = TempRepo::new();
+        let contents = "[build]\njobs = 1\n";
+        let original = repo.write(".cargo/config.toml", contents);
+        let generated: toml::Table = "[source.crates-io]\nreplace-with = \"vendored-sources\"\n[source.vendored-sources]\ndirectory = \"vendor\"\n[source.git-dependency]\ngit = \"https://example.invalid/dependency\"\nreplace-with = \"vendored-sources\"\n".parse().unwrap();
+        let config = crate::OfflineCargoConfig::new(generated, "/build/work space/vendor").unwrap();
+        let directory = config.directory.clone();
+        assert!(!directory.starts_with(&repo.0));
+        let parsed: toml::Table = fs::read_to_string(directory.join("config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            parsed["source"]["vendored-sources"]["directory"].as_str(),
+            Some("/build/work space/vendor")
+        );
+        assert_eq!(
+            parsed["source"]["git-dependency"]["replace-with"].as_str(),
+            Some("vendored-sources")
+        );
+        drop(config);
+        assert!(!directory.exists());
+        assert_eq!(fs::read_to_string(original).unwrap(), contents);
+    }
+
     #[cfg(unix)]
     #[test]
     fn rejects_symlinked_config() {
@@ -328,14 +711,14 @@ mod tests {
         let outside = repo.write("elsewhere/config.toml", "");
         fs::create_dir_all(repo.0.join(".cargo")).unwrap();
         std::os::unix::fs::symlink(&outside, repo.0.join(".cargo/config.toml")).unwrap();
-        let err = check_repository_cargo_config(&repo.0, &[])
+        let err = check_repository_cargo_config(&repo.0)
             .unwrap_err()
             .to_string();
         assert!(err.contains("Symlinked Cargo config file"), "{err}");
 
         let repo = TempRepo::new();
         std::os::unix::fs::symlink(repo.0.join("elsewhere"), repo.0.join(".cargo")).unwrap();
-        let err = check_repository_cargo_config(&repo.0, &[])
+        let err = check_repository_cargo_config(&repo.0)
             .unwrap_err()
             .to_string();
         assert!(err.contains("Symlinked Cargo config directory"), "{err}");

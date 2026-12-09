@@ -167,11 +167,11 @@ async fn main() -> anyhow::Result<()> {
                 .takes_value(true)
                 .require_equals(true)
                 .value_name("ARGS")
-                .help("Arguments to pass to the underlying `cargo build-sbf` command"))
+                .help("Supported SBF build options; SDK, manifest and output overrides are rejected"))
             .arg(Arg::with_name("cargo-args")
                 .multiple(true)
                 .last(true)
-                .help("Arguments to pass to the underlying `cargo` command")))
+                .help("Supported Cargo build options; configuration, target and output overrides are rejected")))
         .subcommand(SubCommand::with_name("verify-from-image")
             .about("Verifies a cached build from a docker image")
             .arg(Arg::with_name("executable-path-in-image")
@@ -273,11 +273,11 @@ async fn main() -> anyhow::Result<()> {
                 .takes_value(true)
                 .require_equals(true)
                 .value_name("ARGS")
-                .help("Arguments to pass to the underlying `cargo build-sbf` command"))
+                .help("Supported SBF build options; SDK, manifest and output overrides are rejected"))
             .arg(Arg::with_name("cargo-args")
                 .multiple(true)
                 .last(true)
-                .help("Arguments to pass to the underlying `cargo build-sbf` command"))
+                .help("Supported Cargo build options; configuration, target and output overrides are rejected"))
             .arg(Arg::with_name("skip-build")
                 .long("skip-build")
                 .help("Skip building and verification, only upload the PDA")
@@ -339,11 +339,11 @@ async fn main() -> anyhow::Result<()> {
                 .takes_value(true)
                 .require_equals(true)
                 .value_name("ARGS")
-                .help("Arguments to pass to the underlying `cargo build-sbf` command"))
+                .help("Supported SBF build options; SDK, manifest and output overrides are rejected"))
             .arg(Arg::with_name("cargo-args")
                 .multiple(true)
                 .last(true)
-                .help("Arguments to pass to the underlying `cargo build-sbf` command")))
+                .help("Supported Cargo build options; configuration, target and output overrides are rejected")))
         .subcommand(SubCommand::with_name("close")
             .about("Close the otter-verify PDA account associated with the given program ID")
             .arg(Arg::with_name("program-id")
@@ -903,26 +903,78 @@ pub fn get_docker_resource_limits() -> Option<(String, String)> {
     memory.zip(cpus)
 }
 
-fn setup_offline_build(mount_path: &str) -> anyhow::Result<()> {
+const OFFLINE_CARGO_HOME: &str = "/solana-verify-cargo";
+
+struct OfflineCargoConfig {
+    directory: PathBuf,
+}
+
+impl OfflineCargoConfig {
+    fn new(mut contents: toml::Table, vendor_directory: &str) -> anyhow::Result<Self> {
+        if let Some(sources) = contents
+            .get_mut("source")
+            .and_then(toml::Value::as_table_mut)
+        {
+            for source in sources
+                .iter_mut()
+                .filter_map(|(_, value)| value.as_table_mut())
+            {
+                if source.contains_key("directory") {
+                    source.insert(
+                        "directory".to_string(),
+                        toml::Value::String(vendor_directory.to_string()),
+                    );
+                }
+            }
+        }
+        let name = format!("solana-verify-cargo-{}", Uuid::new_v4());
+        let directory = std::env::temp_dir().join(&name);
+        std::fs::create_dir(&directory)?;
+        let config = Self { directory };
+        std::fs::write(
+            config.directory.join("config.toml"),
+            toml::to_string(&contents)?,
+        )?;
+        Ok(config)
+    }
+
+    fn mount_arg(&self) -> String {
+        format!(
+            "{}:{}/config.toml:ro",
+            self.directory.join("config.toml").display(),
+            OFFLINE_CARGO_HOME
+        )
+    }
+
+    fn env_arg(&self) -> String {
+        format!("CARGO_HOME={OFFLINE_CARGO_HOME}")
+    }
+}
+
+impl Drop for OfflineCargoConfig {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_dir_all(&self.directory) {
+            eprintln!(
+                "Failed to remove temporary Cargo config {}: {err}",
+                self.directory.display()
+            );
+        }
+    }
+}
+
+fn setup_offline_build(mount_path: &str) -> anyhow::Result<toml::Table> {
     // Run cargo vendor
     let output = std::process::Command::new("cargo")
-        .args(["vendor"])
+        .args(["vendor", "--locked"])
         .current_dir(mount_path)
         .stderr(Stdio::inherit())
-        .stdout(Stdio::inherit())
+        .stdout(Stdio::piped())
         .output()?;
     ensure!(output.status.success(), "Failed to run cargo vendor");
 
-    // Create .cargo directory if it doesn't exist
-    let cargo_dir = format!("{mount_path}/.cargo");
-    std::fs::create_dir_all(&cargo_dir)?;
-
-    // Create config.toml with vendored sources configuration
-    let config_content = "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"";
-    std::fs::write(format!("{cargo_dir}/config.toml"), config_content)?;
-
-    println!("Successfully set up offline build configuration");
-    Ok(())
+    println!("Successfully vendored build dependencies");
+    // Preserve Cargo's mappings for both registry and Git dependencies.
+    Ok(String::from_utf8(output.stdout)?.parse()?)
 }
 #[allow(clippy::too_many_arguments)]
 pub fn build(
@@ -958,17 +1010,20 @@ pub fn build(
         return Err(anyhow!("Missing Cargo.lock file at '{lockfile}'"));
     }
 
-    let offline = cargo_args.contains(&"--offline".to_string());
-    // setup_offline_build overwrites this file with its own vendored source config.
-    let generated_config = offline.then(|| Path::new(&workspace_path).join(".cargo/config.toml"));
-    cargo_config::check_repository_cargo_config(
-        Path::new(&mount_path),
-        generated_config.as_slice(),
-    )?;
-
-    if offline {
-        setup_offline_build(&workspace_path)?;
-    }
+    cargo_config::check_build_args(&cargo_args, cargo_build_sbf_args.as_deref())?;
+    let canonical_mount = Path::new(&mount_path).canonicalize()?;
+    let canonical_workspace = Path::new(&workspace_path).canonicalize()?;
+    ensure!(
+        canonical_workspace.starts_with(&canonical_mount),
+        "Workspace must be inside the mounted repository"
+    );
+    // Validate original files before host Cargo can read them; no path exemptions.
+    cargo_config::check_repository_cargo_config(Path::new(&mount_path))?;
+    let vendor_config = if cargo_args.contains(&"--offline".to_string()) {
+        Some(setup_offline_build(&workspace_path)?)
+    } else {
+        None
+    };
 
     let build_command = if bpf_flag { "build-bpf" } else { "build-sbf" };
 
@@ -1064,6 +1119,26 @@ pub fn build(
 
     println!("Workdir: {workdir}");
 
+    // Keep trusted vendor configuration outside the repository. Mount only the
+    // generated file read-only into a private Cargo home; never overwrite repo files.
+    let offline_config = if let Some(vendor_config) = vendor_config {
+        ensure!(
+            !Path::new(OFFLINE_CARGO_HOME).starts_with(&workdir),
+            "Offline Cargo home must be outside the mounted repository"
+        );
+        let vendor = Path::new(&workdir)
+            .join(canonical_workspace.strip_prefix(&canonical_mount)?)
+            .join("vendor");
+        Some(OfflineCargoConfig::new(
+            vendor_config,
+            vendor
+                .to_str()
+                .ok_or_else(|| anyhow!("Invalid vendor path"))?,
+        )?)
+    } else {
+        None
+    };
+
     let build_path = format!("{workdir}/{relative_build_path}");
     println!("Building program at {build_path}");
 
@@ -1081,6 +1156,9 @@ pub fn build(
     let container_id = {
         let mut cmd = std::process::Command::new("docker");
         cmd.args(["run", "--rm", "-v", &mount_params, "-dit"]);
+        if let Some(config) = &offline_config {
+            cmd.args(["-v", &config.mount_arg()]);
+        }
         cmd.stderr(Stdio::inherit());
 
         if let Some((memory_limit, cpu_limit)) = get_docker_resource_limits() {
@@ -1117,9 +1195,13 @@ pub fn build(
         // This is a workaround for that issue.
         // Set RUSTUP_TOOLCHAIN to the active toolchain in the container
         // so that the dependencies are fetched with the correct toolchain
-        let output = std::process::Command::new("docker")
+        let mut fetch_cmd = Command::new("docker");
+        fetch_cmd.arg("exec");
+        if let Some(config) = &offline_config {
+            fetch_cmd.args(["-e", &config.env_arg()]);
+        }
+        let output = fetch_cmd
             .args([
-                "exec",
                 "-e",
                 &format!("RUSTUP_TOOLCHAIN={active_toolchain}"),
                 "-e",
@@ -1164,11 +1246,14 @@ pub fn build(
     };
 
     let mut cmd = std::process::Command::new("docker");
+    cmd.arg("exec");
+    if let Some(config) = &offline_config {
+        cmd.args(["-e", &config.env_arg()]);
+    }
     // Set RUSTUP_TOOLCHAIN to the active toolchain in the container
     // so that the build is performed with the correct toolchain
     // Empty values override any wrapper set in Cargo config.
     cmd.args([
-        "exec",
         "-e",
         &format!("RUSTUP_TOOLCHAIN={active_toolchain}"),
         "-e",
@@ -1344,6 +1429,7 @@ fn build_args(
     cargo_build_sbf_args: Option<String>,
     cargo_args: Vec<String>,
 ) -> anyhow::Result<(Vec<String>, String, String, String)> {
+    cargo_config::check_build_args(&cargo_args, cargo_build_sbf_args.as_deref())?;
     let mut args: Vec<String> = Vec::new();
     if !relative_mount_path.is_empty() {
         args.push("--mount-path".to_string());
@@ -1550,6 +1636,7 @@ pub async fn verify_from_repo(
     check_signal: &dyn Fn(&mut Option<String>, &mut Option<String>),
     config_path: Option<String>,
 ) -> anyhow::Result<()> {
+    cargo_config::check_build_args(&cargo_args, cargo_build_sbf_args.as_deref())?;
     // Get source code from repo_url
     let base_name = get_basename(&repo_url)?;
 
@@ -2096,6 +2183,7 @@ async fn export_pda_tx(
     cargo_args: Vec<String>,
     compute_unit_price: u64,
 ) -> anyhow::Result<()> {
+    cargo_config::check_build_args(&cargo_args, cargo_build_sbf_args.as_deref())?;
     let last_deployed_slot = get_last_deployed_slot(connection, &program_id.to_string())
         .await
         .map_err(|err| anyhow!("Unable to get last deployed slot: {}", err))?;
