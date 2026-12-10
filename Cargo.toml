@@ -51,6 +51,7 @@ solana-system-interface = "3.2"
 solana-transaction = { version = "=3.1.0", features = ["bincode"] }
 solana-transaction-status-client-types = "=3.1.9"
 tokio = { version = "1.52.3", features = ["full"] }
+toml = "0.9.12"
 
 [dependencies.uuid]
 version = "1.23.1"
