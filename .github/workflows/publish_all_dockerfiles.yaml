@@ -19,8 +19,12 @@ jobs:
         with:
           fetch-depth: 0
       - id: set-matrix
+        env:
+          COMMIT_HASH: ${{ github.event.inputs.commit_hash }}
         run: |
-          CHANGED_FILES=$(git diff --name-only --diff-filter=d ${{ github.event.inputs.commit_hash }} ${{ github.sha }} | grep '^docker/v.*\.Dockerfile$' || true)
+          BASE_COMMIT=$(git rev-parse --verify --end-of-options "${COMMIT_HASH}^{commit}")
+          CHANGED_FILES=$(git diff --name-only --diff-filter=d "$BASE_COMMIT" "$GITHUB_SHA" --)
+          CHANGED_FILES=$(printf '%s\n' "$CHANGED_FILES" | grep '^docker/v.*\.Dockerfile$' || true)
           echo "CHANGED_FILE=$CHANGED_FILES"
           if [ -n "$CHANGED_FILES" ]; then
             echo "$(echo "$CHANGED_FILES" | jq -R -s 'split("\n") | map(select(length > 0)) | map(.[8:-11])' | tr -d '[:space:]')"
@@ -97,3 +101,13 @@ jobs:
           subject-name: index.docker.io/solanafoundation/solana-verifiable-build
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  update_whitelist:
+    name: Update image whitelist
+    # Refresh automatically only after all publishes and attestations succeed.
+    # For partial failures, rerun failed jobs or dispatch the whitelist workflow manually.
+    needs: push_to_registries
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/update_whitelist.yaml

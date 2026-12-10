@@ -65,3 +65,11 @@ jobs:
           subject-name: index.docker.io/solanafoundation/solana-verifiable-build
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  update_whitelist:
+    name: Update image whitelist
+    needs: push_to_registries
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/update_whitelist.yaml

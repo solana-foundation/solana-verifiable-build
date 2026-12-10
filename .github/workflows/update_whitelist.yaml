@@ -2,11 +2,7 @@ name: Update Docker Image Whitelist
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-    paths:
-      - 'docker/**'
+  workflow_call:
 
 permissions:
   contents: write
@@ -15,9 +11,16 @@ permissions:
 jobs:
   update-docker-image-whitelist:
     runs-on: ubuntu-latest
+    # All callers update the same PR branch; serialize generation and PR updates.
+    concurrency:
+      group: update-image-whitelist
+      queue: max
+      cancel-in-progress: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          ref: master
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -34,7 +37,7 @@ jobs:
         run: |
           uv sync --all-extras --dev
 
-      - name: Run generate_dockerfiles.py
+      - name: Update image whitelist
         run: uv run update_image_whitelist.py
 
       - name: Create Pull Request
@@ -46,8 +49,9 @@ jobs:
           title: 'Update Image Whitelist'
           body: |
             This PR updates `image_config.rs` with the latest published Docker image tags.
-            
-            Generated automatically by the Update Docker Image Whitelist workflow.
+
+            Generated automatically by the Update Docker Image Whitelist workflow
+            (manual dispatch or after a successful image publish).
           branch: autopr-update-image-whitelist
           delete-branch: true
           base: master
