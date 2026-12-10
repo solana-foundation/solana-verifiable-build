@@ -1204,10 +1204,6 @@ pub fn build(
             .args([
                 "-e",
                 &format!("RUSTUP_TOOLCHAIN={active_toolchain}"),
-                "-e",
-                "RUSTC_WRAPPER=",
-                "-e",
-                "RUSTC_WORKSPACE_WRAPPER=",
                 "-w",
                 &build_path,
                 &container_id,
@@ -1251,15 +1247,12 @@ pub fn build(
         cmd.args(["-e", &config.env_arg()]);
     }
     // Set RUSTUP_TOOLCHAIN to the active toolchain in the container
-    // so that the build is performed with the correct toolchain
-    // Empty values override any wrapper set in Cargo config.
+    // so that the build is performed with the correct toolchain.
+    // Leave wrapper variables unset. An empty value still changes Cargo's
+    // crate metadata and the program hash.
     cmd.args([
         "-e",
         &format!("RUSTUP_TOOLCHAIN={active_toolchain}"),
-        "-e",
-        "RUSTC_WRAPPER=",
-        "-e",
-        "RUSTC_WORKSPACE_WRAPPER=",
         "-w",
         &build_path,
         &container_id,
