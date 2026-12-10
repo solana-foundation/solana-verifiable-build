@@ -466,6 +466,57 @@ mod tests {
         assert!(!absent.exists());
     }
 
+    #[test]
+    fn recorded_build_args_check_repository_config_and_cleanup_clones() {
+        // Both recording callers use this builder with a clone cleanup guard.
+        for (path, contents, rejected_key) in [
+            (
+                ".cargo/config.toml",
+                "[build]\nrustc-wrapper = \"./wrapper\"\n",
+                Some("build.rustc-wrapper"),
+            ),
+            (
+                "program/.cargo/config",
+                "[target.sbf-solana-solana]\nlinker = \"./linker\"\n",
+                Some("target.sbf-solana-solana.linker"),
+            ),
+            (".cargo/config.toml", "[build]\njobs = 1\n", None),
+        ] {
+            let repo = TempRepo::new();
+            let clone_dir = repo.0.join("clone");
+            let source = clone_dir.join("source");
+            repo.write(&format!("clone/source/{path}"), contents);
+            let result = {
+                let _cleanup = crate::CloneCleanup(clone_dir.clone());
+                let result = crate::build_args(
+                    "",
+                    "",
+                    Some("program".to_string()),
+                    source.to_str().unwrap(),
+                    None,
+                    false,
+                    None,
+                    None,
+                    vec![],
+                );
+                if rejected_key.is_none() {
+                    // Preserve explicit cleanup on success; dropping the guard
+                    // afterward must also be safe when the clone is already gone.
+                    fs::remove_dir_all(&clone_dir).unwrap();
+                }
+                result
+            };
+            if let Some(key) = rejected_key {
+                let err = result.unwrap_err().to_string();
+                assert!(err.contains(key), "{err}");
+            } else {
+                assert!(result.is_ok(), "{result:?}");
+            }
+            assert!(!clone_dir.exists());
+            assert!(repo.0.is_dir());
+        }
+    }
+
     #[tokio::test]
     async fn export_and_skip_build_reject_overrides_before_cloning() {
         let repo = TempRepo::new();

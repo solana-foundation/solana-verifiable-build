@@ -1444,6 +1444,8 @@ fn build_args(
             .to_string()
     };
 
+    cargo_config::check_repository_cargo_config(&mount_path)?;
+
     args.push("--library-name".to_string());
     let library_name = match library_name_opt.clone() {
         Some(p) => p,
@@ -1523,6 +1525,23 @@ fn build_args(
         workspace_path,
         library_name,
     ))
+}
+
+// Fallback for early errors; callers still explicitly clean up before recording
+// settings on the successful path.
+struct CloneCleanup(PathBuf);
+
+impl Drop for CloneCleanup {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_dir_all(&self.0) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "Failed to clean up cloned repository {}: {err}",
+                    self.0.display()
+                );
+            }
+        }
+    }
 }
 
 fn clone_repo_and_checkout(
@@ -1642,6 +1661,7 @@ pub async fn verify_from_repo(
         commit_hash.clone(),
         temp_dir_opt,
     )?;
+    let _clone_cleanup = CloneCleanup(PathBuf::from(&verify_dir));
 
     check_signal(container_id_opt, temp_dir_opt);
 
@@ -2188,6 +2208,7 @@ async fn export_pda_tx(
         Some(commit_hash.clone()),
         temp_dir,
     )?;
+    let _clone_cleanup = CloneCleanup(PathBuf::from(&verify_dir));
 
     let input_params = InputParams {
         version: env!("CARGO_PKG_VERSION").to_string(),
