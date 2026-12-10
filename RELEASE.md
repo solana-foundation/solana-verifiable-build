@@ -77,7 +77,7 @@ The workflow handles release branch creation, version bump, artifact build, tag/
 
 ## Verified Programs API (`verify.osec.io`)
 
-After a **published** GitHub Release, workflow **Open API Dockerfile bump PR** (`.github/workflows/open-verified-programs-api-pr.yml`) opens a pull request on [otter-sec/solana-verified-programs-api](https://github.com/otter-sec/solana-verified-programs-api) so `api/Dockerfile` pins the same `solana-verify` tag (`vX.Y.Z`) as this release.
+After a **published** GitHub Release, workflow **Open API solana-verify bump PR** (`.github/workflows/open-verified-programs-api-pr.yml`) opens a pull request on [otter-sec/solana-verified-programs-api](https://github.com/otter-sec/solana-verified-programs-api) so `install-verify.sh` pins the same `solana-verify` tag (`vX.Y.Z`) as this release.
 
 ## Security Notes (#278)
 
