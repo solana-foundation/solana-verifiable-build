@@ -1096,6 +1096,10 @@ pub fn build(
     let active_toolchain = get_container_active_toolchain(&container_id)?;
     println!("Using container Rust toolchain: {active_toolchain}");
 
+    // Invoke the image's tool directly: Cargo resolves repository aliases before
+    // external subcommands, so `cargo build-sbf` can run repository code instead.
+    let toolchain_bin = resolve_container_toolchain_bin(&container_id, build_command, &workdir)?;
+
     // Solana v1.17 uses Rust 1.73, which defaults to the sparse registry, making
     // this fetch unnecessary, but requires us to omit the "frozen" argument.
     let locked_args = if (major == 1 && minor < 17) || (major == 0 && minor == 0 && patch == 0) {
@@ -1158,7 +1162,7 @@ pub fn build(
         &build_path,
         &container_id,
     ])
-    .args(["cargo", build_command]);
+    .args([toolchain_bin.as_str(), build_command]);
 
     // Add arch flag if specified
     if let Some(arch_value) = &arch {
@@ -1690,6 +1694,83 @@ pub fn parse_output(output: Output) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow!("Failed to parse output: {output}"))?
         .to_string();
     Ok(parsed_output)
+}
+
+// Resolve using absolute image PATH entries and Cargo home, outside the repository.
+// Check canonical paths so a symlink into the mount cannot supply the tool.
+const FIND_TOOLCHAIN_BIN_SCRIPT: &str = r#"
+tool="$1"
+mount="${2%/}"
+# Older images install coreutils in /bin rather than /usr/bin. Never use PATH.
+readlink_bin=/usr/bin/readlink
+if [ ! -x "$readlink_bin" ]; then readlink_bin=/bin/readlink; fi
+if [ ! -x "$readlink_bin" ]; then
+  echo "Could not find trusted readlink in /usr/bin or /bin" >&2
+  exit 1
+fi
+search_path="$PATH"
+cargo_home="${CARGO_HOME:-${HOME:+$HOME/.cargo}}"
+case "$cargo_home" in
+  /*)
+    while [[ "$cargo_home" == */ ]]; do cargo_home="${cargo_home%/}"; done
+    home_bin="$cargo_home/bin"
+    already_on_path=false
+    while IFS= read -r -d : dir; do
+      while [[ "$dir" == */ ]]; do dir="${dir%/}"; done
+      if [[ "$dir" == "$home_bin" ]]; then already_on_path=true; break; fi
+    done < <(printf '%s:' "$PATH")
+    if [[ "$already_on_path" == false ]]; then search_path="$home_bin:$PATH"; fi
+    ;;
+esac
+while IFS= read -r -d : dir; do
+  case "$dir" in /*) ;; *) continue ;; esac
+  candidate="$dir/$tool"
+  [ -f "$candidate" ] && [ -x "$candidate" ] || continue
+  resolved="$("$readlink_bin" -f -- "$candidate")" || exit 1
+  case "$resolved" in
+    "$mount"|"$mount"/*) continue ;;
+  esac
+  printf '%s\n' "$resolved"
+  exit 0
+done < <(printf '%s:' "$search_path")
+echo "Could not find executable $tool outside the mounted repository" >&2
+exit 1
+"#;
+
+fn resolve_container_toolchain_bin(
+    container_id: &str,
+    build_command: &str,
+    workdir: &str,
+) -> anyhow::Result<String> {
+    ensure!(
+        matches!(build_command, "build-sbf" | "build-bpf"),
+        "Unsupported build command: {build_command}"
+    );
+    let output = Command::new("docker")
+        .args([
+            "exec",
+            "-w",
+            "/",
+            container_id,
+            "bash",
+            "-c",
+            FIND_TOOLCHAIN_BIN_SCRIPT,
+            "bash",
+            &format!("cargo-{build_command}"),
+            workdir,
+        ])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "Failed to locate trusted cargo-{build_command}: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let resolved = parse_output(output)?;
+    ensure!(
+        Path::new(&resolved).is_absolute() && !Path::new(&resolved).starts_with(workdir),
+        "Toolchain executable must be outside the mounted repository: {resolved}"
+    );
+    Ok(resolved)
 }
 
 fn get_container_active_toolchain(container_id: &str) -> anyhow::Result<String> {
