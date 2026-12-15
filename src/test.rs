@@ -2,7 +2,10 @@ mod tests {
     use anyhow::Context;
     use regex::Regex;
     use std::io::Write;
+    use std::os::unix::fs::symlink;
     use std::process::Stdio;
+
+    use crate::{ensure_verify_json_has_hashes, write_verify_json};
 
     fn test_verify_program_hash_helper(expected_hash: &str, args: &[&str]) -> anyhow::Result<()> {
         // If the target/debug/solana-verify file does not exist, return a clear error
@@ -305,5 +308,58 @@ mod tests {
             hash, EXPECTED_HASH
         );
         Ok(())
+    }
+
+    fn verify_json_scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "solana-verify-json-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_verify_json_writes_hashes_and_mismatch() {
+        let dir = verify_json_scratch("ok");
+        let path = dir.join("out.json");
+        write_verify_json(path.to_str().unwrap(), "exec-hash", "chain-hash", false).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["executable_hash"], "exec-hash");
+        assert_eq!(value["on_chain_hash"], "chain-hash");
+        assert_eq!(value["matched"], false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_verify_json_refuses_existing_file_without_changing_it() {
+        let dir = verify_json_scratch("exists");
+        let path = dir.join("out.json");
+        std::fs::write(&path, b"keep-me").unwrap();
+        assert!(write_verify_json(path.to_str().unwrap(), "a", "b", true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep-me");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_verify_json_refuses_symlink_without_changing_target() {
+        let dir = verify_json_scratch("link");
+        let target = dir.join("real.json");
+        std::fs::write(&target, b"keep-me").unwrap();
+        let link = dir.join("out.json");
+        symlink(&target, &link).unwrap();
+        assert!(write_verify_json(link.to_str().unwrap(), "a", "a", true).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep-me");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_verify_json_rejects_skip_build() {
+        assert!(ensure_verify_json_has_hashes(true, true).is_err());
+        assert!(ensure_verify_json_has_hashes(true, false).is_ok());
+        assert!(ensure_verify_json_has_hashes(false, true).is_ok());
     }
 }
