@@ -533,11 +533,7 @@ async fn main() -> anyhow::Result<()> {
                 .map(|s| s.to_string())
                 .collect();
             let verify_json = sub_m.value_of("verify-json").map(|s| s.to_string());
-            if skip_build && verify_json.is_some() {
-                return Err(anyhow!(
-                    "--skip-build cannot be combined with --verify-json: no hashes are computed to write"
-                ));
-            }
+            ensure_verify_json_has_hashes(skip_build, verify_json.is_some())?;
 
             let commit_hash = get_commit_hash(sub_m, &repo_url)?;
 
@@ -1646,6 +1642,15 @@ pub async fn verify_from_repo(
     }
 }
 
+fn ensure_verify_json_has_hashes(skip_build: bool, verify_json: bool) -> anyhow::Result<()> {
+    if skip_build && verify_json {
+        return Err(anyhow!(
+            "--skip-build cannot be combined with --verify-json: no hashes are computed to write"
+        ));
+    }
+    Ok(())
+}
+
 /// Machine-readable verify result for hosts that must not trust mixed build stdout.
 /// Uses exclusive create so a pre-existing path or symlink target is rejected.
 fn write_verify_json(
@@ -1670,6 +1675,65 @@ fn write_verify_json(
     file.write_all(&bytes)
         .map_err(|e| anyhow!("write --verify-json {path}: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod verify_json_tests {
+    use super::{ensure_verify_json_has_hashes, write_verify_json};
+    use std::os::unix::fs::symlink;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "solana-verify-json-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn writes_hashes_and_mismatch() {
+        let dir = scratch("ok");
+        let path = dir.join("out.json");
+        write_verify_json(path.to_str().unwrap(), "exec-hash", "chain-hash", false).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["executable_hash"], "exec-hash");
+        assert_eq!(value["on_chain_hash"], "chain-hash");
+        assert_eq!(value["matched"], false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn refuses_existing_file_without_changing_it() {
+        let dir = scratch("exists");
+        let path = dir.join("out.json");
+        std::fs::write(&path, b"keep-me").unwrap();
+        assert!(write_verify_json(path.to_str().unwrap(), "a", "b", true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep-me");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn refuses_symlink_without_changing_target() {
+        let dir = scratch("link");
+        let target = dir.join("real.json");
+        std::fs::write(&target, b"keep-me").unwrap();
+        let link = dir.join("out.json");
+        symlink(&target, &link).unwrap();
+        assert!(write_verify_json(link.to_str().unwrap(), "a", "a", true).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep-me");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_skip_build_with_verify_json() {
+        assert!(ensure_verify_json_has_hashes(true, true).is_err());
+        assert!(ensure_verify_json_has_hashes(true, false).is_ok());
+        assert!(ensure_verify_json_has_hashes(false, true).is_ok());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
