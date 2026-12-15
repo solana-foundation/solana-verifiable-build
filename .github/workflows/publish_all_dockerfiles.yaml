@@ -58,7 +58,7 @@ jobs:
       - name: Check out the repo
         uses: actions/checkout@v6
 
-      - uses: dopplerhq/secrets-fetch-action@v2.0.0
+      - uses: dopplerhq/secrets-fetch-action@v2.0.1
         id: doppler
         with:
           auth-method: oidc
@@ -68,7 +68,7 @@ jobs:
           inject-env-vars: true
 
       - name: Log in to the Container registry
-        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+        uses: docker/login-action@9913a7f286035e7f7d4e6649a9e524bd93b5c315
         with:
           registry: docker.io
           username: ${{ steps.doppler.outputs.DOCKER_USERNAME }}
@@ -76,7 +76,7 @@ jobs:
 
       - name: Extract metadata (tags, labels) for Docker
         id: meta
-        uses: docker/metadata-action@703896b4f30f62d53f5530a80bcdc589a3f702bc
+        uses: docker/metadata-action@01ed1929589cb9e989fddceac0e29eb4f95e62e5
         with:
           images: |
              docker.io/solanafoundation/solana-verifiable-build
