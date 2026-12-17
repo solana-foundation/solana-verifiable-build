@@ -53,12 +53,27 @@ pub fn check_repository_cargo_config(mount_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+// Cargo or SBF, used in the forwarded-arg error messages.
+enum ForwardedArgKind {
+    Cargo,
+    Sbf,
+}
+
+impl std::fmt::Display for ForwardedArgKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Cargo => "Cargo",
+            Self::Sbf => "SBF",
+        })
+    }
+}
+
 /// Only forward options whose meaning cannot add unchecked configuration,
 /// replace the SDK, or redirect the manifest, target, or build outputs.
 pub fn check_build_args(cargo_args: &[String], sbf_args: Option<&str>) -> anyhow::Result<()> {
-    check_args(
+    validate_forwarded_args(
         cargo_args.iter().map(String::as_str),
-        "Cargo",
+        ForwardedArgKind::Cargo,
         &[
             "--all-features",
             "--no-default-features",
@@ -75,9 +90,9 @@ pub fn check_build_args(cargo_args: &[String], sbf_args: Option<&str>) -> anyhow
         &["--features", "--jobs", "--color", "-F", "-j"],
         &[],
     )?;
-    check_args(
+    validate_forwarded_args(
         sbf_args.unwrap_or_default().split_whitespace(),
-        "SBF",
+        ForwardedArgKind::Sbf,
         &[
             "--debug",
             "--dump",
@@ -95,34 +110,34 @@ pub fn check_build_args(cargo_args: &[String], sbf_args: Option<&str>) -> anyhow
     )
 }
 
-fn check_args<'a>(
-    mut args: impl Iterator<Item = &'a str>,
-    kind: &str,
-    flags: &[&str],
-    options: &[&str],
-    multi_value_options: &[&str],
+fn validate_forwarded_args<'a>(
+    mut forwarded_args: impl Iterator<Item = &'a str>,
+    kind: ForwardedArgKind,
+    allowed_flags: &[&str],
+    allowed_value_options: &[&str],
+    allowed_multi_value_options: &[&str],
 ) -> anyhow::Result<()> {
     let mut accepting_values = false;
-    while let Some(arg) = args.next() {
+    while let Some(arg) = forwarded_args.next() {
         if accepting_values && !arg.starts_with('-') {
             continue;
         }
         accepting_values = false;
-        if flags.contains(&arg) {
+        if allowed_flags.contains(&arg) {
             continue;
         }
-        if options.contains(&arg) {
-            match args.next() {
+        if allowed_value_options.contains(&arg) {
+            match forwarded_args.next() {
                 Some(value) if !value.is_empty() && !value.starts_with('-') => {
-                    accepting_values = multi_value_options.contains(&arg);
+                    accepting_values = allowed_multi_value_options.contains(&arg);
                     continue;
                 }
                 _ => bail!("Forwarded {kind} option `{arg}` requires a value"),
             }
         }
         if let Some((option, value)) = arg.split_once('=') {
-            let multiple = multi_value_options.contains(&option);
-            if options.contains(&option)
+            let multiple = allowed_multi_value_options.contains(&option);
+            if allowed_value_options.contains(&option)
                 && !value.is_empty()
                 && (!multiple || !value.starts_with('-'))
             {
@@ -130,7 +145,7 @@ fn check_args<'a>(
                 continue;
             }
         }
-        if options
+        if allowed_value_options
             .iter()
             .any(|option| option.len() == 2 && arg.starts_with(option) && arg.len() > option.len())
         {
