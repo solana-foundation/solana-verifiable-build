@@ -5,7 +5,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::process::Stdio;
 
-    use crate::{ensure_verify_json_has_hashes, write_verify_json};
+    use crate::{ensure_verify_json_has_hashes, ensure_verify_json_path_ready, write_verify_json};
 
     fn test_verify_program_hash_helper(expected_hash: &str, args: &[&str]) -> anyhow::Result<()> {
         // If the target/debug/solana-verify file does not exist, return a clear error
@@ -361,5 +361,21 @@ mod tests {
         assert!(ensure_verify_json_has_hashes(true, true).is_err());
         assert!(ensure_verify_json_has_hashes(true, false).is_ok());
         assert!(ensure_verify_json_has_hashes(false, true).is_ok());
+    }
+
+    #[test]
+    fn test_verify_json_path_ready_rejects_existing_and_missing_parent() {
+        let dir = verify_json_scratch("ready");
+        let path = dir.join("out.json");
+        ensure_verify_json_path_ready(path.to_str().unwrap()).unwrap();
+        assert!(!path.exists());
+
+        std::fs::write(&path, b"keep-me").unwrap();
+        assert!(ensure_verify_json_path_ready(path.to_str().unwrap()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep-me");
+
+        let missing = dir.join("no-such-dir").join("out.json");
+        assert!(ensure_verify_json_path_ready(missing.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

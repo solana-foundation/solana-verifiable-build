@@ -534,6 +534,9 @@ async fn main() -> anyhow::Result<()> {
                 .collect();
             let verify_json = sub_m.value_of("verify-json").map(|s| s.to_string());
             ensure_verify_json_has_hashes(skip_build, verify_json.is_some())?;
+            if let Some(path) = &verify_json {
+                ensure_verify_json_path_ready(path)?;
+            }
 
             let commit_hash = get_commit_hash(sub_m, &repo_url)?;
 
@@ -1651,6 +1654,41 @@ pub(crate) fn ensure_verify_json_has_hashes(
             "--skip-build cannot be combined with --verify-json: no hashes are computed to write"
         ));
     }
+    Ok(())
+}
+
+/// Fail before clone/build if `--verify-json` cannot be created later.
+pub(crate) fn ensure_verify_json_path_ready(path: &str) -> anyhow::Result<()> {
+    let path = Path::new(path);
+    match path.symlink_metadata() {
+        Ok(_) => {
+            return Err(anyhow!("--verify-json {} already exists", path.display()));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(anyhow!(
+                "failed to inspect --verify-json {}: {err}",
+                path.display()
+            ));
+        }
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return Err(anyhow!(
+            "--verify-json parent directory does not exist: {}",
+            parent.display()
+        ));
+    }
+    let probe = parent.join(format!(".solana-verify-json-probe-{}", std::process::id()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map_err(|e| anyhow!("--verify-json parent is not writable: {e}"))?;
+    let _ = std::fs::remove_file(&probe);
     Ok(())
 }
 
