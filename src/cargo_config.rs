@@ -25,6 +25,7 @@ const REFUSED_BUILD_KEYS: &[&str] = &[
     "rustc-wrapper",
     "rustc-workspace-wrapper",
     "rustdoc",
+    "rustflags",
     "target-dir",
 ];
 
@@ -220,11 +221,9 @@ fn refused_keys(config: &toml::Table) -> Vec<String> {
                 }
             }
             "build" => {
-                for (build_key, build_value) in table {
+                for build_key in table.keys() {
                     let build_key = normalize(build_key);
-                    if REFUSED_BUILD_KEYS.contains(&build_key.as_str())
-                        || (build_key == "rustflags" && has_refused_rustflag(build_value))
-                    {
+                    if REFUSED_BUILD_KEYS.contains(&build_key.as_str()) {
                         refused.push(format!("build.{build_key}"));
                     }
                 }
@@ -323,6 +322,10 @@ mod tests {
             ["build.rustflags"]
         );
         assert_eq!(
+            refused("[build]\nrustflags = [\"-C\", \"opt-level=3\"]"),
+            ["build.rustflags"]
+        );
+        assert_eq!(
             refused("[source.crates-io]\nreplace-with = \"v\"\n[source.v]\ndirectory = \"vendor\""),
             ["source"]
         );
@@ -348,7 +351,7 @@ mod tests {
     #[test]
     fn allows_ordinary_config() {
         assert!(refused(
-            "[alias]\nb = \"build\"\n[build]\njobs = 2\nrustflags = [\"-C\", \"opt-level=3\"]\n\
+            "[alias]\nb = \"build\"\n[build]\njobs = 2\n\
              [net]\ngit-fetch-with-cli = true\n[target.sbf-solana-solana]\nrustflags = \"-Cdebuginfo=0\"\n\
              [env]\nRUST_MIN_STACK = \"8192000\"\nCFLAGS = \"-O2\"\nPROGRAM_ID = \"abc\""
         )
