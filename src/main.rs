@@ -886,7 +886,7 @@ pub fn get_genesis_hash(client: &RpcClient) -> anyhow::Result<String> {
     })
 }
 
-pub fn get_docker_resource_limits() -> Option<(String, String)> {
+pub fn get_docker_resource_limits() -> Vec<String> {
     let memory = std::env::var("SVB_DOCKER_MEMORY_LIMIT").ok();
     let cpus = std::env::var("SVB_DOCKER_CPU_LIMIT").ok();
     if memory.is_some() || cpus.is_some() {
@@ -899,7 +899,20 @@ pub fn get_docker_resource_limits() -> Option<(String, String)> {
         );
         println!("For example: SVB_DOCKER_MEMORY_LIMIT=2g SVB_DOCKER_CPU_LIMIT=2.");
     }
-    memory.zip(cpus)
+    docker_resource_limit_args(memory, cpus)
+}
+
+/// Builds `docker run` flags for whichever limits are set; each limit is
+/// applied independently of the other.
+fn docker_resource_limit_args(memory: Option<String>, cpus: Option<String>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(memory) = memory {
+        args.extend(["--memory".to_string(), memory]);
+    }
+    if let Some(cpus) = cpus {
+        args.extend(["--cpus".to_string(), cpus]);
+    }
+    args
 }
 
 fn setup_offline_build(mount_path: &str) -> anyhow::Result<()> {
@@ -1075,12 +1088,7 @@ pub fn build(
         cmd.args(["run", "--rm", "-v", &mount_params, "-dit"]);
         cmd.stderr(Stdio::inherit());
 
-        if let Some((memory_limit, cpu_limit)) = get_docker_resource_limits() {
-            cmd.arg("--memory")
-                .arg(memory_limit)
-                .arg("--cpus")
-                .arg(cpu_limit);
-        }
+        cmd.args(get_docker_resource_limits());
 
         let output = cmd
             .args([&image, "bash"])
@@ -1237,12 +1245,7 @@ pub fn verify_from_image(
         cmd.args(["run", "--rm", "-dit"]);
         cmd.stderr(Stdio::inherit());
 
-        if let Some((memory_limit, cpu_limit)) = get_docker_resource_limits() {
-            cmd.arg("--memory")
-                .arg(memory_limit)
-                .arg("--cpus")
-                .arg(cpu_limit);
-        }
+        cmd.args(get_docker_resource_limits());
 
         let output = cmd
             .args([&image])
@@ -2157,5 +2160,25 @@ where
             }
             Err(err) => return Err(err),
         }
+    }
+}
+
+#[cfg(test)]
+mod docker_resource_limit_tests {
+    use super::docker_resource_limit_args as args;
+
+    fn some(v: &str) -> Option<String> {
+        Some(v.to_string())
+    }
+
+    #[test]
+    fn limits_are_applied_independently() {
+        assert!(args(None, None).is_empty());
+        assert_eq!(args(some("512m"), None), ["--memory", "512m"]);
+        assert_eq!(args(None, some("1")), ["--cpus", "1"]);
+        assert_eq!(
+            args(some("512m"), some("1")),
+            ["--memory", "512m", "--cpus", "1"]
+        );
     }
 }
