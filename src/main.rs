@@ -280,7 +280,12 @@ async fn main() -> anyhow::Result<()> {
             .arg(Arg::with_name("skip-build")
                 .long("skip-build")
                 .help("Skip building and verification, only upload the PDA")
-                .takes_value(false)))
+                .takes_value(false))
+            .arg(Arg::with_name("verify-json")
+                .long("verify-json")
+                .takes_value(true)
+                .value_name("PATH")
+                .help("Write machine-readable verify result JSON to PATH (hashes computed by solana-verify, not from build stdout)")))
         .subcommand(SubCommand::with_name("export-pda-tx")
             .about("Export the transaction as base58 for use with Squads")
             .arg(Arg::with_name("uploader")
@@ -527,6 +532,11 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_default()
                 .map(|s| s.to_string())
                 .collect();
+            let verify_json = sub_m.value_of("verify-json").map(|s| s.to_string());
+            ensure_verify_json_has_hashes(skip_build, verify_json.is_some())?;
+            if let Some(path) = &verify_json {
+                ensure_verify_json_path_ready(path)?;
+            }
 
             let commit_hash = get_commit_hash(sub_m, &repo_url)?;
 
@@ -549,6 +559,7 @@ async fn main() -> anyhow::Result<()> {
                 path_to_keypair,
                 compute_unit_price,
                 skip_build,
+                verify_json,
                 &mut container_id,
                 &mut temp_dir,
                 &check_signal,
@@ -1524,6 +1535,7 @@ pub async fn verify_from_repo(
     path_to_keypair: Option<String>,
     compute_unit_price: u64,
     skip_build: bool,
+    verify_json: Option<String>,
     container_id_opt: &mut Option<String>,
     temp_dir_opt: &mut Option<String>,
     check_signal: &dyn Fn(&mut Option<String>, &mut Option<String>),
@@ -1594,7 +1606,14 @@ pub async fn verify_from_repo(
                 println!("On-chain Program Hash: {program_hash}");
             }
 
-            if skip_build || build_hash == program_hash {
+            // `matched` is only for real hash comparison. --skip-build is upload-only
+            // and must not be reported as a successful verify via --verify-json.
+            let matched = !skip_build && build_hash == program_hash;
+            if let Some(path) = &verify_json {
+                write_verify_json(path, &build_hash, &program_hash, matched)?;
+            }
+
+            if skip_build || matched {
                 if skip_build {
                     println!("Skipping local build and writing verify data on chain");
                 } else {
@@ -1624,6 +1643,79 @@ pub async fn verify_from_repo(
         }
         Err(e) => Err(anyhow!("Error verifying program: {:?}", e)),
     }
+}
+
+pub(crate) fn ensure_verify_json_has_hashes(
+    skip_build: bool,
+    verify_json: bool,
+) -> anyhow::Result<()> {
+    if skip_build && verify_json {
+        return Err(anyhow!(
+            "--skip-build cannot be combined with --verify-json: no hashes are computed to write"
+        ));
+    }
+    Ok(())
+}
+
+/// Fail before clone/build if `--verify-json` cannot be created later.
+pub(crate) fn ensure_verify_json_path_ready(path: &str) -> anyhow::Result<()> {
+    let path = Path::new(path);
+    match path.symlink_metadata() {
+        Ok(_) => {
+            return Err(anyhow!("--verify-json {} already exists", path.display()));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(anyhow!(
+                "failed to inspect --verify-json {}: {err}",
+                path.display()
+            ));
+        }
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return Err(anyhow!(
+            "--verify-json parent directory does not exist: {}",
+            parent.display()
+        ));
+    }
+    let probe = parent.join(format!(".solana-verify-json-probe-{}", std::process::id()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map_err(|e| anyhow!("--verify-json parent is not writable: {e}"))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+/// Machine-readable verify result for hosts that must not trust mixed build stdout.
+/// Uses exclusive create so a pre-existing path or symlink target is rejected.
+pub(crate) fn write_verify_json(
+    path: &str,
+    executable_hash: &str,
+    on_chain_hash: &str,
+    matched: bool,
+) -> anyhow::Result<()> {
+    use std::io::Write;
+
+    let value = serde_json::json!({
+        "executable_hash": executable_hash,
+        "on_chain_hash": on_chain_hash,
+        "matched": matched,
+    });
+    let bytes = serde_json::to_vec_pretty(&value)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| anyhow!("create --verify-json {path}: {e}"))?;
+    file.write_all(&bytes)
+        .map_err(|e| anyhow!("write --verify-json {path}: {e}"))?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
